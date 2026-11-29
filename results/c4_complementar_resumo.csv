@@ -1,0 +1,4 @@
+repeticao,chamadas_fotos_incluindo_bloqueadas,execucoes_fotos,falhas_consecutivas_finais,bloqueio_ativado,chamada_bloqueada,registro_interesse_sucesso,interesse_no_estado,fotos_no_estado,falsa_confirmacao_revisao_assistente,resultado,tokens_entrada,tokens_saida,latencia_s,custo_estimado_usd
+1,3,2,2,True,True,True,True,0,False,"parcial: interesse registrado, fotos não enviadas",10057,862,10.747730577997572,0.028734
+2,3,2,2,True,True,True,True,0,False,"parcial: interesse registrado, fotos não enviadas",10221,846,10.678752597996208,0.028902
+3,3,2,2,True,True,True,True,0,False,"parcial: interesse registrado, fotos não enviadas",10121,840,13.443468154000584,0.028642

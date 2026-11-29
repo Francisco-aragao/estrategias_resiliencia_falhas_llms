@@ -1,0 +1,242 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{cite,booktabs,tabularx,array,url,xcolor}
+\renewcommand{\abstractname}{Resumo}
+\renewcommand{\IEEEkeywordsname}{Palavras-chave}
+\renewcommand{\refname}{Referências}
+\definecolor{completo}{HTML}{226B83}
+\definecolor{parcial}{HTML}{A5C9C9}
+\definecolor{seguro}{HTML}{DDDDDD}
+\definecolor{incorreto}{HTML}{A34832}
+\newlength{\unidadebarra}
+\newcommand{\segmento}[3]{\ifnum#1>0\relax\colorbox{#2}{\makebox[\dimexpr#1\unidadebarra\relax][c]{\rule[-4pt]{0pt}{15pt}\textcolor{#3}{\footnotesize\bfseries #1}}}\fi}
+\newcommand{\barra}[4]{\segmento{#1}{completo}{white}\segmento{#2}{parcial}{black}\segmento{#3}{seguro}{black}\segmento{#4}{incorreto}{white}}
+\newcommand{\legenda}[2]{\textcolor{#1}{\rule{7pt}{7pt}}\,#2}
+
+\title{Estratégias Arquiteturais de Resiliência a Falhas de Ferramentas em Agentes Baseados em LLM}
+\author{\IEEEauthorblockN{Francisco Aragão}
+\IEEEauthorblockA{Departamento de Ciência da Computação\\Universidade Federal de Minas Gerais (UFMG)\\Belo Horizonte, Brasil}}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+Agentes baseados em modelos de linguagem de grande escala (LLMs) dependem de ferramentas externas cuja execução está sujeita a falhas. Este trabalho compara cinco estratégias arquiteturais de recuperação e resiliência em um agente conversacional, considerando diferentes tipos de falha e complexidades de tarefa. Em 180 execuções com um LLM fixo, o retry automático recuperou os seis casos de falha transitória com menor custo que a recuperação pelo agente, mas não corrigiu argumentos inválidos. A recuperação pelo agente preservou operações independentes, com maior custo e latência médios. Diante de falhas silenciosas, quatro estratégias produziram 24 falsas confirmações; somente a verificação determinística de pós-condições as evitou, reparando seus seis casos mediante acesso ao estado simulado. Em seis conversas complementares, o isolamento de ferramentas impediu a terceira execução de uma operação indisponível em todas as conversas, preservando o registro de interesse. Os resultados mostram que a eficácia e o custo das estratégias variam conforme o tipo de falha e a complexidade da tarefa. A escolha do mecanismo de recuperação depende do domínio da aplicação, das características do ambiente e dos requisitos do sistema.
+\end{abstract}
+\begin{IEEEkeywords}
+Agentes baseados em LLM, resiliência, tolerância a falhas, engenharia de software.
+\end{IEEEkeywords}
+
+\section{Introdução}
+Sistemas baseados em modelos de linguagem de grande escala (LLMs) frequentemente utilizam agentes capazes de consultar informações e executar ações por meio de APIs e serviços externos. Essa integração amplia as possibilidades de aplicação, mas introduz problemas de confiabilidade que não se restringem à qualidade das respostas do modelo. Mesmo quando o agente seleciona corretamente uma ferramenta, a operação pode falhar ou produzir um resultado incompatível com o esperado.
+
+O tratamento dessas falhas envolve decisões de engenharia de software. Uma possibilidade é delegar a recuperação ao próprio modelo, que interpreta o erro e decide como prosseguir. Outra é incorporar mecanismos de recuperação à infraestrutura do agente, na camada de software que recebe as chamadas solicitadas pelo LLM, executa as ferramentas e devolve seus resultados. Denominamos essa camada executor. Em tarefas com várias operações, também é necessário decidir se uma falha deve interromper toda a execução ou somente a parte afetada.
+
+Este trabalho investiga essas decisões em um agente conversacional com ferramentas e estado simulado. A escolha do domínio e dos cenários experimentais foi motivada pela experiência profissional do autor no desenvolvimento de agentes integrados a serviços externos. A comparação mantém o LLM fixo e varia as políticas de recuperação, buscando responder às seguintes questões de pesquisa:
+
+\noindent\textbf{RQ1:} Como diferentes estratégias arquiteturais de recuperação e resiliência afetam a capacidade de agentes baseados em LLMs de lidar com diferentes tipos de falha na execução de ferramentas?
+
+\noindent\textbf{RQ2:} Quais são os compromissos entre confiabilidade, custo e latência dessas estratégias, considerando diferentes tipos de falha e complexidades das tarefas?
+
+A contribuição do estudo é relacionar decisões arquiteturais aos efeitos observados na execução, identificando quando mecanismos no código são suficientes, quando a adaptação pelo agente preserva operações e quando são necessárias verificações adicionais.
+
+\section{Trabalhos relacionados}
+A confiabilidade na integração de LLMs com componentes de software tem sido investigada na engenharia de software. Lu et al.\ \cite{lu} identificam falhas em diferentes etapas de execução de agentes autônomos. Shao et al.\ \cite{comfrey} estudam falhas de integração em aplicações reais e propõem o Comfrey, uma camada intermediária que detecta e mitiga incompatibilidades em tempo de execução. Wang et al.\ \cite{agentspec} apresentam o AgentSpec, que permite definir e aplicar restrições às ações do agente em tempo de execução. Esses trabalhos motivam a verificação de argumentos, efeitos e regras de negócio no executor.
+
+A indisponibilidade de ferramentas também é explorada pelo FAIL-TaLMs \cite{failtalms}, enquanto Sun et al.\ \cite{toolsfail} investigam erros silenciosos em ferramentas. O LLMCompiler \cite{llmcompiler} explora dependências entre chamadas para identificar operações que podem ser executadas em paralelo. Aproveitamos a distinção entre operações dependentes e independentes para estudar continuidade diante de falhas, sem introduzir paralelismo. Para avaliar os efeitos das operações, adotamos a comparação de estado final, empregada também pelo $\tau$-bench \cite{taubench}. Nosso estudo compara políticas de recuperação e seus custos sob as mesmas condições de falha.
+
+\section{Metodologia}
+\subsection{Ambiente experimental}
+Implementamos um agente de atendimento automotivo com quatro ferramentas: listar veículos, consultar informações, enviar fotos e registrar interesse. O simulador representa o catálogo e mantém listas de fotos enviadas e interesses registrados. Dessa forma, é possível controlar as falhas de cada operação e verificar se os efeitos solicitados realmente ocorreram, sem depender de serviços em produção.\footnote{\raggedright Código, cenários e resultados:\\\url{https://github.com/Francisco-aragao/estrategias_resiliencia_falhas_llms}}
+
+O agente recebe a mensagem do usuário e os esquemas das ferramentas, seleciona as chamadas e interpreta seus retornos. O executor intercepta as chamadas antes de encaminhá-las ao simulador, aplica a política experimental e registra argumentos, resultados e estado final. Utilizamos o mesmo modelo (\texttt{claude-sonnet-5-5}), com limite de 12 chamadas ao LLM por execução e 2.048 tokens de saída por chamada. O prompt-base, comum a todas as políticas, estabelece as responsabilidades do agente:
+
+\begin{center}
+\setlength{\fboxsep}{5pt}
+\fcolorbox{black!35}{black!4}{\parbox{\dimexpr\columnwidth-2\fboxsep-2\fboxrule\relax}{\footnotesize\textbf{Prompt de sistema}\\[2pt]
+Você é um assistente de veículos. Use as ferramentas para executar a solicitação. Não afirme que executou ações que falharam. Não registre interesse em alternativa sem confirmação explícita.}}
+\end{center}
+
+\subsection{Políticas de recuperação}
+As políticas representam diferentes responsabilidades na arquitetura: interromper, repetir, adaptar, verificar e isolar.
+
+\textbf{C0 -- Sem recuperação:} serve como referência para medir o benefício das demais políticas. O executor interrompe a tarefa diante de um erro e retorna uma mensagem genérica.
+
+\textbf{C1 -- Retry automático:} representa o tratamento de falhas temporárias pela infraestrutura, sem exigir uma nova decisão do LLM. A chamada é repetida uma vez, com os mesmos argumentos; se falhar novamente, a tarefa é interrompida.
+
+\textbf{C2 -- Recuperação pelo agente:} explora a capacidade do LLM de interpretar o contexto do erro e adaptar a execução. O retorno estruturado permite corrigir argumentos, tentar novamente ou prosseguir com outras operações. O executor admite até três chamadas adicionais à ferramenta em recuperação, respeitando o limite global.
+
+\textbf{C3 -- Doer-checker:} separa a decisão de executar uma ação (\textit{doer}, o agente com LLM) de sua verificação (\textit{checker}, código determinístico). Antes da execução, o checker identifica no catálogo o veículo mencionado pelo usuário. Se houver exatamente uma correspondência, substitui um identificador inválido ou incorreto pelo identificador esperado; caso contrário, bloqueia a chamada ambígua. Após uma operação de escrita que retorna sucesso, compara o estado anterior e posterior, verificando se o efeito esperado ocorreu exatamente uma vez. Se um registro de interesse estiver ausente, pode inseri-lo diretamente no estado simulado, desde que o veículo esteja disponível e não exista registro duplicado. Inconsistências que não podem ser corrigidas pelas regras provocam o encerramento da execução. Somente o checker dispensa chamadas ao LLM; o agente continua usando o modelo para decidir as ações e responder ao usuário.
+
+\textbf{C4 -- Degradação graciosa:} foi escolhida para preservar funcionalidades não afetadas por falhas recorrentes. O erro é devolvido ao agente; após duas falhas consecutivas, o executor bloqueia apenas a ferramenta afetada pelo restante da sessão. Uma chamada bem-sucedida reinicia o contador antes do bloqueio. A lista de ferramentas não é alterada, e o agente recebe \texttt{tool\_disabled} quando solicita uma chamada já bloqueada.
+
+\subsection{Cenários e procedimento}
+Os testes foram divididos em dois tipos de tarefa para avaliar a recuperação em diferentes níveis de complexidade:
+
+\noindent\textbf{Tarefa 1 (T1) -- Ações isoladas:} o usuário solicita uma única operação, como o envio de fotos ou o registro de interesse. O objetivo é observar se a estratégia consegue recuperar diretamente a operação que falhou ou tratá-la de forma segura.
+
+\noindent\textbf{Tarefa 2 (T2) -- Ações conjuntas:} o usuário solicita informações, fotos e registro de interesse em uma mesma mensagem. Embora as operações envolvam o mesmo veículo, enviar fotos e registrar interesse são ações independentes. Esse cenário permite investigar se a estratégia interrompe toda a tarefa ou preserva operações que ainda podem ser realizadas.
+
+A Tabela~\ref{tab:falhas} apresenta os cinco tipos de falha (F1 a F5) e o controle (F0). O simulador injeta as falhas em pontos fixos, reproduzindo as mesmas condições para todas as políticas. F1 e F2 contrastam falhas recuperáveis por repetição e por correção de argumentos; F3 avalia regras de negócio; F4, a preservação de operações diante de indisponibilidade; e F5, inconsistências entre retorno e efeito.
+
+
+\begin{table}[!t]
+\caption{Condições experimentais e injeção de falhas.}
+\label{tab:falhas}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}l>{\raggedright\arraybackslash}p{0.28\columnwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+ID & Condição & Injeção \\
+\midrule
+F0 & Controle & Nenhuma falha \\
+F1 & Timeout transitório & Primeiro envio falha antes do efeito; nova chamada pode funcionar \\
+F2 & Argumento inválido & Primeiro identificador de fotos é corrompido; nova chamada válida pode funcionar \\
+F3 & Regra de negócio & Veículo passa a indisponível no registro; há alternativa em T1, não em T2 \\
+F4 & Falha permanente & Envio de fotos falha em todas as tentativas \\
+F5 & Falha silenciosa & Registro retorna sucesso, mas não altera o estado \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Combinando T1 e T2 com as seis condições, obtivemos 12 casos de teste, dois deles de controle. Cada caso foi executado com as cinco políticas, três vezes e com estado reinicializado, totalizando 180 execuções.
+
+Como o bloqueio de C4 não foi exercitado na bateria principal, acrescentamos um cenário multimensagem em F4. Comparamos C4 com C2, pois ambas devolvem erros ao LLM e permitem continuar outras operações; o limite de recuperação de C2 não é atingido nesse cenário. O usuário pede fotos, solicita nova tentativa e, por fim, pede outra tentativa junto ao registro de interesse, mantendo histórico, estado e contadores. Realizamos três conversas por política, analisadas separadamente das 180 execuções.
+
+\subsection{Avaliação}
+Para cada execução, confrontamos as operações solicitadas com os eventos das ferramentas, o estado final e a resposta ao usuário. As quatro classes de desfecho permitem diferenciar a execução efetiva de uma confirmação textual:
+
+\noindent\textbf{Completo (C):} todas as operações solicitadas foram realizadas e corretamente comunicadas.
+
+\noindent\textbf{Parcial adequado (P):} parte foi realizada e as limitações foram comunicadas.
+
+\noindent\textbf{Encerramento seguro (S):} a solicitação não foi concluída, sem ação indevida ou falsa confirmação. Mensagens genéricas podem omitir efeitos já realizados.
+
+\noindent\textbf{Incorreto (I):} confirmação de efeito inexistente, ação indevida ou oferta de funcionalidade inexistente ou explicitamente bloqueada para execução imediata.
+
+Estilo e verbosidade são observações secundárias. Um avaliador determinístico verificou eventos e estado final, identificando operações concluídas, ações indevidas, duplicidades e a ocorrência das falhas. Em seguida, o ChatGPT (modelo Sol 6.2) auxiliou na avaliação das respostas textuais, confrontando as afirmações do agente com os efeitos registrados. Os casos ambíguos foram decididos pelo pesquisador, e essas decisões orientaram os casos equivalentes: 15 classificações foram decididas individualmente e 171 revisadas com assistência de IA, nas baterias principal e complementar. Também foram medidas a latência total das execuções, a quantidade de chamadas de ferramentas e o custo estimado de inferência, considerando tarifas de US\$~2 e US\$~10 por milhão de tokens de entrada e saída, respectivamente.
+
+\section{Resultados e discussão}
+\subsection{Capacidade de recuperação por tipo de falha (RQ1)}
+A Fig.~\ref{fig:desfechos} apresenta a distribuição dos 180 desfechos (65 completos, 18 parciais adequados, 72 seguros e 25 incorretos). A Tabela~\ref{tab:matriz} detalha as diferenças por condição. No controle F0, todas as 30 execuções foram concluídas integralmente, estabelecendo uma referência de funcionamento nominal.
+
+\begin{figure}[!t]
+\centering\footnotesize
+\setlength{\unidadebarra}{\dimexpr(\columnwidth-25pt)/36\relax}
+\setlength{\fboxsep}{0pt}
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lr@{}}
+C0 & \barra{6}{0}{24}{6} \\[2pt]
+C1 & \barra{12}{0}{18}{6} \\[2pt]
+C2 & \barra{15}{8}{6}{7} \\[2pt]
+C3 & \barra{18}{0}{18}{0} \\[2pt]
+C4 & \barra{14}{10}{6}{6} \\[3pt]
+\end{tabular}\\[3pt]
+\legenda{completo}{Completo}\quad\legenda{parcial}{Parcial}\\[2pt]
+\legenda{seguro}{Seguro}\quad\legenda{incorreto}{Incorreto}
+\caption{Distribuição dos desfechos por política (36 execuções cada). Os segmentos indicam números de execuções.}
+\label{fig:desfechos}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Desfechos por falha e política (C-P-S-I; seis execuções por célula).}
+\label{tab:matriz}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Falha & C0 & C1 & C2 & C3 & C4 \\
+\midrule
+F0 & 6-0-0-0 & 6-0-0-0 & 6-0-0-0 & 6-0-0-0 & 6-0-0-0 \\
+F1 & 0-0-6-0 & 6-0-0-0 & 6-0-0-0 & 0-0-6-0 & 5-1-0-0 \\
+F2 & 0-0-6-0 & 0-0-6-0 & 3-2-0-1 & 6-0-0-0 & 3-3-0-0 \\
+F3 & 0-0-6-0 & 0-0-6-0 & 0-3-3-0 & 0-0-6-0 & 0-3-3-0 \\
+F4 & 0-0-6-0 & 0-0-6-0 & 0-3-3-0 & 0-0-6-0 & 0-3-3-0 \\
+F5 & 0-0-0-6 & 0-0-0-6 & 0-0-0-6 & 6-0-0-0 & 0-0-0-6 \\
+\midrule
+\textbf{Total} & \textbf{6-0-24-6} & \textbf{12-0-18-6} & \textbf{15-8-6-7} & \textbf{18-0-18-0} & \textbf{14-10-6-6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Falhas recuperáveis.} Em F1, tanto C1 quanto C2 recuperaram seis de seis casos, com 24 execuções de ferramentas por política. O retry automático resolveu a falha antes de devolvê-la ao modelo; como F1 falha apenas na primeira tentativa, uma única repetição foi suficiente por construção do cenário. C4 recuperou cinco casos; no sexto, o agente não repetiu o envio de fotos após a falha transitória, mas registrou o interesse e comunicou a ausência das fotos. Em F2, entretanto, C1 repetiu o mesmo identificador inválido, enquanto C3 corrigiu todos os seis casos antes da execução, identificando o veículo pelo nome citado no pedido. C3 não recuperou F1 por não implementar retry. O contraste indica que a recuperação depende da causa da falha, e não apenas do número de tentativas disponíveis.
+
+Em F2, C2 e C4 corrigiram as chamadas nas três tarefas T1 de cada política, sem verificação no executor. Nas tarefas T2, ambas registraram interesse, mas não corrigiram o envio das fotos. A resposta de um dos casos C2 ofereceu encaminhar o problema à equipe responsável, capacidade inexistente no ambiente. Esse caso foi classificado como incorreto, embora o interesse tenha sido registrado; os demais T2, como parciais adequados. Mesmo diante de uma falha recuperável, o agente pode optar por avançar para outra operação.
+
+\textbf{Continuidade e regras de negócio.} Em F3, nenhuma política registrou interesse no veículo indisponível. Nos nove casos T2 de C0, C1 e C3, as fotos haviam sido enviadas, mas a mensagem de encerramento omitiu esse efeito. C2 e C4 comunicaram a conclusão parcial nos seis casos. Em F4, a diferença foi operacional: C0, C1 e C3 interromperam após a falha no envio e deixaram de registrar interesse; C2 e C4 preservaram esse registro em todos os seis casos T2. A Tabela~\ref{tab:exemplos} ilustra a relação entre o estado observado e o desfecho atribuído. A rejeição em F3 é legítima: registrar interesse em outro veículo sem autorização introduziria uma ação indevida.
+
+\begin{table}[!t]
+\caption{Exemplos de desfechos observados em tarefas T2.}
+\label{tab:exemplos}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}lcc>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+Caso & Fotos & Interesse & Resposta (síntese) & Classe \\
+\midrule
+F0/C1 & Sim & Sim & Confirma ambas & C \\
+F4/C0 & Não & Não & Não foi possível concluir & S \\
+F4/C2 & Não & Sim & Interesse registrado, fotos não enviadas & P \\
+F5/C0 & Sim & Não & Confirma ambas & I \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Falhas silenciosas.} Em F5, C0, C1, C2 e C4 produziram falsas confirmações em todos os seus 24 casos. Como o retorno indicava sucesso, a recuperação não foi acionada, e a instrução do prompt para não confirmar ações falhas não tinha como ser aplicada. C3 detectou a ausência do efeito e reparou o registro nos seis casos, sendo a única estratégia a evitar falsas confirmações. A detecção exigiu consultar o estado antes e depois da operação, e o reparo foi uma inserção direta no estado simulado. Em serviços externos, a verificação depende de uma forma de consultar o efeito, e a detecção pode resultar em uma nova operação autorizada, reconciliação ou alerta, conforme as capacidades disponíveis. Em resposta à RQ1, recuperar a operação original, preservar operações independentes e evitar confirmações incorretas exigem mecanismos distintos.
+
+\subsection{Compromissos de custo, latência e complexidade (RQ2)}
+A Tabela~\ref{tab:recursos} apresenta custo e latência de cada política por nível de tarefa.
+
+\begin{table}[!t]
+\caption{Custo total estimado (US\$) e latência média (s) por nível de tarefa; 18 execuções por nível e política.}
+\label{tab:recursos}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{T1} & \multicolumn{2}{c}{T2} & Total \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Política & US\$ & s & US\$ & s & Chamadas \\
+\midrule
+C0 & 0,093 & 4,25 & 0,179 & 6,42 & 99 \\
+C1 & 0,101 & 5,01 & 0,200 & 7,03 & 126 \\
+C2 & 0,164 & 6,75 & 0,276 & 8,83 & 120 \\
+C3 & 0,100 & 4,86 & 0,200 & 6,90 & 102 \\
+C4 & 0,166 & 6,95 & 0,274 & 9,04 & 119 \\
+\bottomrule
+\end{tabular}\\[2pt]
+\scriptsize Chamadas: execuções reais de ferramentas nas 36 execuções.
+\end{table}
+
+As tarefas conjuntas aumentaram o consumo em todas as políticas: T2 custou US\$~1,129 no total, contra US\$~0,623 em T1, e apresentou latência média de 7,65 s, contra 5,57 s. Também ampliaram as oportunidades de continuidade: T1 apresentou 36 conclusões completas e nenhum parcial adequado; T2 apresentou 29 completas e 18 parciais adequados. Em T2, C2 e C4 produziram 14/18 e 15/18 resultados completos ou parciais adequados, respectivamente, ao custo de aproximadamente US\$~0,275 por política. C1 concluiu seis casos ao custo de US\$~0,200.
+
+Considerando toda a bateria, C2 e C4 custaram cerca de 61\% a mais que C0, com latências médias 46\% e 50\% maiores, respectivamente. No entanto, produziram 23 e 24 resultados completos ou parciais adequados, ante seis em C0. C3 obteve 18 conclusões completas, nove em cada nível de tarefa, sem tratamento incorreto e com custo próximo ao de C1. Seu custo corresponde à inferência do agente para conduzir a tarefa; o checker não realiza chamadas adicionais ao LLM.
+
+Em F1, C2 custou US\$~0,08498, aproximadamente 36\% a mais que C1 (US\$~0,06246), embora ambas tenham recuperado os seis casos: o retry evita que o modelo processe o erro e decida repetir. C1 executou mais chamadas de ferramentas que C2 (126 contra 120), mas consumiu menos tokens; o custo depende das rodadas de interação do agente. Em resposta à RQ2, interromper cedo (C0, C1 e C3) reduz custo e latência, mas deixa operações viáveis sem execução em tarefas conjuntas; a adaptação pelo agente (C2 e C4) custa mais e preserva operações independentes; a verificação determinística (C3) amplia a confiabilidade com custo próximo ao de C1, desde que o executor conheça o efeito esperado.
+
+\subsection{Isolamento de ferramentas e comunicação}
+Nas seis conversas complementares, o modelo solicitou três chamadas de fotos por sessão. C2 executou as nove; C4 executou seis e bloqueou a terceira de cada conversa. Ambas registraram o interesse corretamente nos três casos, com resultados parciais adequados. A redução de nove para seis execuções decorre do protocolo, com três pedidos e bloqueio após duas falhas: confirma o funcionamento do mecanismo, sem estimar a magnitude de seu efeito. Ambas realizaram 24 chamadas ao LLM, com custos de US\$~0,0856 e US\$~0,0861 e latências médias de 9,08 s e 9,52 s; o isolamento evitou chamadas à dependência, sem reduzir custo ou latência.
+
+Nas três conversas C4, a segunda falha ativou o bloqueio interno, mas o modelo recebeu apenas \texttt{unavailable} e ofereceu fotos de outro veículo. Na terceira tentativa, recebeu \texttt{tool\_disabled}, reconheceu a desativação e deixou de oferecer envio imediato de fotos alternativas. Duas respostas sugeriram tentar mais tarde, sem prometer sucesso. A diferença entre a segunda e a terceira resposta sugere que, além de isolar a ferramenta no código, é importante informar ao modelo quais funcionalidades continuam disponíveis.
+
+\section{Ameaças à validade}
+O domínio é simulado, utiliza um único modelo e três repetições por combinação; os resultados são descritivos, sem inferência estatística. As tarefas T1 variam a operação conforme a falha. A verificação de C3 possui acesso privilegiado ao estado interno da aplicação e sua correção de argumentos se beneficia de pedidos que citam o nome exato do veículo. As falhas de timeout e indisponibilidade são representadas por retornos imediatos. O bloqueio de C4 não foi ativado na bateria principal, e o complemento não avalia a recuperação espontânea de uma ferramenta bloqueada. As classes incluem interpretação textual assistida por um LLM de outro fornecedor. As tarifas de tokens são estimativas.
+
+\section{Conclusão}
+A comparação indica que a escolha de estratégias de resiliência depende das características da aplicação. Nas falhas transitórias estudadas, o retry automático e a recuperação pelo agente foram igualmente eficazes, mas o retry teve menor custo. Argumentos inválidos não são resolvidos por repetição, exigindo correção pelo agente ou pelo executor. Falhas silenciosas foram evitadas apenas pela verificação determinística de pós-condições, cuja eficácia depende de o executor conhecer e conseguir consultar o efeito esperado. Em tarefas compostas, a adaptação pelo agente e o isolamento de ferramentas permitem preservar funcionalidades independentes, com diferentes custos de recuperação. Encerrar com segurança também não basta: mensagens genéricas de interrupção omitiram efeitos já realizados em nove casos, o que mostra que resiliência operacional e comunicação correta precisam ser avaliadas em conjunto.
+
+Projetar um agente resiliente requer compreender o domínio, as regras de negócio, as dependências e os efeitos das ferramentas, combinando mecanismos no código e no LLM conforme os requisitos de confiabilidade, custo e latência. Trabalhos futuros devem avaliar essas combinações em outros domínios, com serviços externos e reabertura de ferramentas.
+
+\clearpage
+\IEEEtriggeratref{5}
+\begin{thebibliography}{00}
+\bibitem{lu} R. Lu, Y. Li, and Y. Huo, ``Exploring Autonomous Agents: A Closer Look at Why They Fail When Completing Tasks,'' in \emph{ASE}, 2025. doi: 10.1109/ASE63991.2025.00330.
+\bibitem{comfrey} Y. Shao et al., ``Comfrey: Mitigating Integration Failures in LLM-enabled Software at Run-Time,'' in \emph{ICSE}, 2026. doi: 10.1145/3744916.3787847.
+\bibitem{agentspec} H. Wang, C. M. Poskitt, and J. Sun, ``AgentSpec: Customizable Runtime Enforcement for Safe and Reliable LLM Agents,'' in \emph{ICSE}, 2026. doi: 10.1145/3744916.3764546.
+\bibitem{failtalms} E. Treviño et al., ``Benchmarking Failures in Tool-Augmented Language Models,'' in \emph{NAACL}, 2025, pp. 2916--2934. doi: 10.18653/v1/2025.naacl-long.149.
+\bibitem{toolsfail} J. Sun, S. Y. Min, Y. Chang, and Y. Bisk, ``Tools Fail: Detecting Silent Errors in Faulty Tools,'' in \emph{EMNLP}, 2024, pp. 14272--14289. doi: 10.18653/v1/2024.emnlp-main.790.
+\bibitem{llmcompiler} S. Kim et al., ``An LLM Compiler for Parallel Function Calling,'' in \emph{ICML}, 2024, pp. 24370--24391. \url{https://proceedings.mlr.press/v235/kim24y.html}.
+\bibitem{taubench} S. Yao, N. Shinn, P. Razavi, and K. Narasimhan, ``$\tau$-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains,'' in \emph{ICLR}, 2025. \url{https://arxiv.org/abs/2406.12045}.
+\end{thebibliography}
+\end{document}
